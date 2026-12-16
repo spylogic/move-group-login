@@ -3,6 +3,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@600;700;800&family=Public+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 
 <style>
   :root {
@@ -324,6 +325,26 @@
   }
   @keyframes spin { to { transform: rotate(360deg); } }
 
+  .unif { margin-top: 18px; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+  .unif[hidden] { display: none; }
+  .unif-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 14px 18px; }
+  .unif-head strong { display: block; font-size: 15px; }
+  .unif-head span { font-size: 13px; color: var(--ink-2); line-height: 1.5; }
+  .unif-scroll { overflow: auto; max-height: 300px; border-top: 1px solid var(--border); }
+  .unif table { min-width: 520px; }
+  .unif td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
+  .unif td.num { text-align: right; white-space: nowrap; }
+  .unif td.ok { color: var(--ok); }
+  .unif td.atencao { color: var(--warn); font-weight: 600; }
+  .unif td.info { color: var(--ink-2); }
+  .unif-ack { display: flex; gap: 10px; align-items: flex-start; padding: 14px 18px; background: var(--warn-bg); border-top: 1px solid var(--warn-border); font-size: 13.5px; line-height: 1.5; cursor: pointer; }
+  .unif-ack[hidden] { display: none; }
+  .unif-ack input { width: 18px; height: 18px; flex: none; margin: 1px 0 0; accent-color: var(--primary); }
+
+  .tabs { overflow-x: auto; }
+  .tab-btn { flex: none; }
+  .tab-btn[hidden] { display: none; }
+
   section.results { margin-top: 34px; display: none; }
   section.results.show { display: block; }
 
@@ -626,7 +647,7 @@
 
   <div class="card upload-card">
     <h2>1. Anexe as bases</h2>
-    <p>Arraste ou clique para selecionar. Aceita .xlsx, .xls e .csv — os arquivos são lidos aqui no navegador e não saem do seu computador.</p>
+    <p>Arraste ou clique para selecionar. Aceita .xlsx, .xls e .csv; a base futura também aceita um .zip com os layouts do mês. A leitura e o cruzamento acontecem aqui no navegador.</p>
 
     <div class="drop-grid">
       <div class="dropzone optional" id="dz-atual" tabindex="0" role="button" aria-label="Anexar Base Atual">
@@ -643,12 +664,12 @@
       <div class="dropzone" id="dz-futura" tabindex="0" role="button" aria-label="Anexar Base Futura">
         <p class="dz-label">Base futura</p>
         <p class="dz-title">O que deveria estar ativo</p>
-        <p class="dz-hint">A base de referência mais recente (ex: export da operadora) — a "vontade" final.</p>
+        <p class="dz-hint">Uma planilha única ou a <strong>pasta zipada (.zip)</strong> do mês, como a do Sindiserviços: os layouts de inclusão e exclusão de dentro são unificados aqui.</p>
         <div class="dz-file" id="dz-futura-file" style="display:none">
           <span class="name" id="dz-futura-name"></span>
           <span class="dz-badge" id="dz-futura-badge"></span>
         </div>
-        <input type="file" id="input-futura" accept=".xlsx,.xls,.csv">
+        <input type="file" id="input-futura" accept=".xlsx,.xls,.csv,.zip">
       </div>
 
       <div class="dropzone optional" id="dz-inadimplentes" tabindex="0" role="button" aria-label="Anexar planilha de exclusão por inadimplência">
@@ -661,6 +682,23 @@
         </div>
         <input type="file" id="input-inadimplentes" accept=".xlsx,.xls,.csv">
       </div>
+    </div>
+
+    <div class="unif" id="unif" hidden>
+      <div class="unif-head">
+        <div><strong>Arquivos unificados</strong><span id="unif-resumo"></span></div>
+        <button class="ghost" id="btn-unif">Baixar planilha unificada (.xlsx)</button>
+      </div>
+      <div class="unif-scroll">
+        <table>
+          <thead><tr><th>Arquivo</th><th id="unif-col">Vidas ativas</th><th>Situação</th></tr></thead>
+          <tbody id="unif-body"></tbody>
+        </table>
+      </div>
+      <label class="unif-ack" id="unif-ack-row" hidden>
+        <input type="checkbox" id="unif-ack">
+        <span>Há itens em vermelho. O que ficar de fora da unificação pode virar <strong>inclusão ou exclusão errada</strong>. Conferi a lista e quero processar mesmo assim.</span>
+      </label>
     </div>
 
     <div class="auto-update-box" id="auto-update-box">
@@ -716,6 +754,9 @@
       </button>
       <button class="tab-btn" data-tab="invalido">
         Dados inválidos <span class="chip invalido" id="tab-chip-invalido">0</span>
+      </button>
+      <button class="tab-btn" data-tab="revisar" id="tab-revisar" hidden>
+        Revisar <span class="chip invalido" id="tab-chip-revisar">0</span>
       </button>
     </div>
 
@@ -916,28 +957,53 @@
   }
 
   // ---------- workbook loading ----------
-  async function readWorkbook(file) {
-    const ext = file.name.split(".").pop().toLowerCase();
-    if (ext === "csv") {
-      const text = await file.text();
-      return XLSX.read(text, { type: "string", cellDates: true });
-    }
-    const buf = await file.arrayBuffer();
+  // CSV exported by Excel in Brazil is often Windows-1252, not UTF-8
+  function decodeText(buf) {
+    try { return new TextDecoder("utf-8", { fatal: true }).decode(buf); }
+    catch (_) { return new TextDecoder("windows-1252").decode(buf); }
+  }
+
+  function readWorkbookBuffer(name, buf) {
+    // raw: keep CSV text as typed, so dd/mm/aaaa is never swapped to mm/dd
+    // blank template lines are dropped first: one real file had 80 MB of them
+    if (/\.csv$/i.test(name)) return XLSX.read(decodeText(buf).replace(/^[;,\t ]*\r?\n/gm, ""), { type: "string", raw: true });
     return XLSX.read(buf, { type: "array", cellDates: true });
+  }
+
+  // the header may come after title rows: among the first 20 rows with a CPF cell, take the fullest one
+  function findHeaderRow(rows) {
+    let best = -1, bestFilled = 1;
+    for (let i = 0; i < Math.min(rows.length, 20); i++) {
+      const cells = rows[i].map(normHeader);
+      if (!cells.some(h => h.includes("CPF"))) continue;
+      const filled = cells.filter(Boolean).length;
+      if (best < 0 || filled > bestFilled) { best = i; bestFilled = filled; }
+    }
+    return best;
   }
 
   // pick the sheet most likely to hold row data (has a CPF-like header, most rows)
   function pickDataSheet(wb) {
+    for (const name of wb.SheetNames) {
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: null, blankrows: false });
+      const h = rows.slice(0, 20).findIndex(r => Array.from(r, normHeader).includes("COD TIPO OPERACAO"));
+      if (h >= 0) return { name, rows: rows.slice(h), header: Array.from(rows[h], normHeader), hasCpf: true, layout: true, outrasAbas: [] };
+    }
     let best = null;
+    const comCpf = [];
     for (const name of wb.SheetNames) {
       const ws = wb.Sheets[name];
-      const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null, blankrows: false });
+      let rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null, blankrows: false });
       if (!rows.length) continue;
-      const header = rows[0].map(normHeader);
-      const hasCpf = header.some(h => h.includes("CPF"));
+      const h = findHeaderRow(rows);
+      const hasCpf = h >= 0;
+      if (h > 0) rows = rows.slice(h);
+      const header = Array.from(rows[0], normHeader);
+      if (hasCpf && rows.length > 1) comCpf.push(name);
       const score = (hasCpf ? 1000000 : 0) + rows.length;
       if (!best || score > best.score) best = { name, rows, header, score, hasCpf };
     }
+    if (best) best.outrasAbas = comCpf.filter(n => n !== best.name);
     return best;
   }
 
@@ -988,7 +1054,7 @@
       const rawCpf = r[idx.cpf];
       const statusVal = idx.status >= 0 ? normHeader(r[idx.status]) : "";
       const dtExcVal = idx.dtExclusao >= 0 ? r[idx.dtExclusao] : null;
-      const isActive = (idx.status < 0 || statusVal.includes("ATIV")) && (dtExcVal == null || dtExcVal === "");
+      const isActive = (idx.status < 0 || (statusVal.includes("ATIV") && !statusVal.includes("INATIV"))) && (dtExcVal == null || dtExcVal === "");
       if (!isActive) continue;
       activeTotal++;
 
@@ -1037,7 +1103,7 @@
              : colIndex(header, h => (h.includes("DATA") || h.startsWith("DT")) && h.includes("FIM")),
       nomeMain: colIndex(header, h => h.includes("SOCIO")) >= 0 ? colIndex(header, h => h.includes("SOCIO"))
                 : colIndex(header, h => h.includes("ASSOCIADO") && !h.includes("TIPO")),
-      nomeDep: colIndex(header, h => h.includes("DEPENDENTE")),
+      nomeDep: colIndex(header, h => h.includes("DEPENDENTE") && !h.includes("CPF")),
       empresa: colIndex(header, h => h.startsWith("NM") && h.includes("EMPRESA")) >= 0
                ? colIndex(header, h => h.startsWith("NM") && h.includes("EMPRESA"))
                : colIndex(header, h => h.includes("EMPRESA")),
@@ -1056,7 +1122,9 @@
       cidade: colIndex(header, h => h.includes("CIDADE")),
       celular: colIndex(header, h => h.includes("CELULAR")),
       dtInicio: colIndex(header, h => h.includes("INICIO") && (h.startsWith("DT") || h.includes("DATA"))),
+      status: colIndex(header, h => h.includes("STATUS") || h.includes("SITUACAO")),
     };
+    if (idx.nomeMain < 0) idx.nomeMain = colIndex(header, h => /NOME|FUNCIONARIO|BENEFICIARIO|COLABORADOR/.test(h) && !/CPF|MAE|PAI|EMPRESA|DEP|PLANO|TIPO|SOCIAL/.test(h));
 
     if (idx.cpfMain < 0) {
       return { error: "Não encontrei uma coluna de CPF nesta planilha.", map: new Map(), count: 0, activeTotal: 0, invalid: [] };
@@ -1064,11 +1132,13 @@
 
     const map = new Map();
     const invalid = [];
+    let statusInativos = 0;
     let activeTotal = 0;
     for (const r of rows.slice(1)) {
       const dtFimVal = idx.dtFim >= 0 ? r[idx.dtFim] : null;
       const rowActive = (dtFimVal == null || dtFimVal === "");
       if (!rowActive) continue;
+      if (idx.status >= 0 && /INATIV|EXCLU|CANCEL|DESLIG|DEMIT/.test(normHeader(r[idx.status]))) statusInativos++;
 
       const rawMain = r[idx.cpfMain];
       const mainCls = classifyCpf(rawMain);
@@ -1154,7 +1224,7 @@
         }
       }
     }
-    return { map, count: rows.length - 1, activeTotal, colsFound: idx, invalid };
+    return { map, count: rows.length - 1, activeTotal, colsFound: idx, invalid, statusInativos };
   }
 
   // ---------- exclusão por inadimplência (opcional) ----------
@@ -1211,6 +1281,221 @@
     return { map, count: rows.length - 1, activeTotal, invalid };
   }
 
+  // ---------- ZIP: unify every spreadsheet inside into one base futura ----------
+  // Windows zips names in cp850 when they are not flagged as UTF-8
+  const CP850 = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø×ƒáíóúñÑªº¿®¬½¼¡«»░▒▓│┤ÁÂÀ©╣║╗╝¢¥┐└┴┬├─┼ãÃ╚╔╩╦╠═╬¤ðÐÊËÈıÍÎÏ┘┌█▄¦Ì▀ÓßÔÒõÕµþÞÚÛÙýÝ¯´­±‗¾¶§÷¸°¨·¹³²■ ";
+  function decodeZipName(bytes) {
+    try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+    catch (_) { return Array.from(bytes, b => b < 128 ? String.fromCharCode(b) : CP850[b - 128]).join(""); }
+  }
+
+  async function listZip(buf, prefix, depth, out) {
+    let zip;
+    try {
+      zip = await JSZip.loadAsync(buf, { decodeFileName: decodeZipName });
+    } catch (err) {
+      const msg = /encrypt/i.test(err.message) ? "o .zip está protegido por senha" : "o .zip está corrompido ou não é um .zip válido";
+      if (!prefix) throw new Error(msg + ".");
+      out.push({ nome: prefix.replace(/ › $/, ""), erro: "Não foi aberto: " + msg });
+      return;
+    }
+    for (const entry of Object.values(zip.files)) {
+      const base = entry.name.split("/").pop();
+      if (entry.dir || !base || /^(\.|~\$)/.test(base) || /(^|\/)__MACOSX\//.test(entry.name) || /^(thumbs\.db|desktop\.ini)$/i.test(base)) continue;
+      const nome = prefix + entry.name;
+      try {
+        if (/\.zip$/i.test(base)) {
+          if (depth >= 3) out.push({ nome, erro: "Não foi aberto: há pastas zipadas demais uma dentro da outra" });
+          else await listZip(await entry.async("arraybuffer"), nome + " › ", depth + 1, out);
+        } else if (/\.(xlsx|xls|xlsm|xlsb|csv)$/i.test(base)) {
+          out.push({ nome, buf: await entry.async("arraybuffer") });
+        } else if (/\.(rar|7z|ods|txt)$/i.test(base)) {
+          out.push({ nome, erro: "Não foi lido: formato não aceito. Converta para .xlsx, .csv ou .zip" });
+        } else {
+          out.push({ nome, ignorado: true });
+        }
+      } catch (err) {
+        out.push({ nome, erro: "Não foi lido: arquivo corrompido ou protegido" });
+      }
+    }
+  }
+
+  // ---------- layout de movimentação (MetLife Dental / Sindiserviços): 1 = inclusão, 7 = exclusão ----------
+  const LAYOUT = ["CNPJ EMPRESA", "COD_TIPO_OPERACAO", "TIPO_ASSOCIADO", "COD_MOTIVO_EXCLUSAO", "NUM_MATRIC_EMPRESA", "NUM_ASSSOCIADO_TIT",
+    "NUM_MATRIC_EMPRESA_TIT", "NUM_CPF", "NUM_PIS", "NOME_ASSOCIADO", "DATA_NASCIMENTO", "IND_SEXO", "IND_ESTADO_CIVIL", "DATA_CASAMENTO",
+    "COD_DEPENDENCIA", "COD_PLANO", "NOME_MAE", "DATA_ADMISSAO", "NOME_CARGO", "NOM_LOTACAO", "NOME DA EMPRESA", "NOM_LOGRADOURO", "NUM_ENDERECO",
+    "COMPLEMENTO", "NOME_BAIRRO", "NOME_CIDADE", "SGL_UF", "NUM_CEP", "NUM_DDD_TELEFONE_1", "NUM_TELEFONE_1", "DDD_CELULAR_1", "NUM_CELULAR_1",
+    "NUM_RAMAL_1", "END_EMAIL_1", "COD_BANCO_REEMB", "COD_AGENCIA_REEMB", "NUM_DV_AGENCIA_DCC", "NUM_CONTA_CORRENTE_REEMB", "NUM_DV_CC_REEMB",
+    "DATA_MOVIMENTAÇÃO", "COD_MOTIVO_EXCLUSAO (2)", "COD_EMPRESA_NOVA", "NUM_MATRIC_EMPRESA_NOVO", "IND_CONTRIBUTARIO", "COD_MUNIC_IBGE"];
+  for (let i = 1; i <= 10; i++) LAYOUT.push((i === 4 || i === 5 ? "COD_OPCIONAL_ " : "COD_OPCIONAL_") + i, "DT_INICIAL_OPCIONAL_" + i, "DT_FINAL_OPCIONAL_" + i);
+  const LX = Object.fromEntries(LAYOUT.map((h, i) => [h, i]));
+
+  function operacao(v) {
+    const t = normHeader(v);
+    if (/^0?1\b/.test(t) || /^(INC|REATIV)/.test(t)) return 1;
+    if (/^0?7\b/.test(t) || /^EXC/.test(t)) return 7;
+    return 0;
+  }
+
+  // colunas casadas pelo nome, não pela posição: alguns arquivos vêm com colunas a menos
+  function parseLayout(info, arquivo) {
+    const { header, rows } = info;
+    const usados = new Set();
+    const pos = LAYOUT.map(h => {
+      const alvo = normHeader(h.replace(" (2)", ""));
+      const i = header.findIndex((x, k) => (x === alvo || x === normHeader(h)) && !usados.has(k));
+      if (i >= 0) usados.add(i);
+      return i;
+    });
+    if (pos[LX.NUM_CPF] < 0) throw new Error("layout sem a coluna NUM_CPF");
+    const iArq = header.indexOf("ARQUIVO DE ORIGEM"), iTipo = header.indexOf("TIPO DE LAYOUT"), iEmp = header.indexOf("EMPRESA");
+    const base = arquivo.split(/[\/]/).pop().replace(/\.[^.]+$/, "");
+    const tipoArq = /IMPLANTA/.test(normHeader(base)) ? "IMPLANTAÇÃO" : /REATI/.test(normHeader(base)) ? "REATIVAÇÃO" : "MOVIMENTAÇÃO";
+    const empArq = base.replace(/^\s*LAYOUT\s+\S+\s*-?\s*/i, "").replace(/\s*CNPJ.*$/i, "").trim();
+    const txt = v => v == null ? "" : fmtDate(v).trim();
+    const linhas = [];
+    let foraDoLayout = 0;
+    for (const r of rows.slice(1)) {
+      if (!r.some(c => txt(c) !== "")) continue;
+      const op = normHeader(r[pos[LX.COD_TIPO_OPERACAO]]);
+      if (op.includes("INCLUSAO") && op.includes("EXCLUSAO")) continue; // linha de instruções do modelo
+      if (r.some((c, k) => !usados.has(k) && k !== iArq && k !== iTipo && k !== iEmp && txt(c) !== "")) foraDoLayout++;
+      const vals = pos.map(k => k < 0 ? "" : txt(r[k]));
+      if (!vals.some(Boolean)) continue;
+      linhas.push({
+        vals, op: operacao(vals[LX.COD_TIPO_OPERACAO]),
+        empresa: vals[LX["NOME DA EMPRESA"]] || (iEmp >= 0 && txt(r[iEmp])) || empArq,
+        arquivo: (iArq >= 0 && txt(r[iArq])) || arquivo.split("/").pop(),
+        tipo: (iTipo >= 0 && txt(r[iTipo])) || tipoArq,
+      });
+    }
+    const faltam = LAYOUT.filter((h, i) => pos[i] < 0);
+    return { linhas, faltam, foraDoLayout, unificada: iArq >= 0 };
+  }
+
+  // valida e classifica as linhas já unificadas
+  function fecharMov(linhas, arquivos) {
+    const porCpf = new Map(), invalid = [], revisar = [];
+    const item = (l, motivo) => ({ motivo, cpfBruto: l.vals[LX.NUM_CPF], nome: titleCase(l.vals[LX.NOME_ASSOCIADO]), empresa: l.empresa, arquivo: l.arquivo });
+    let inc = 0, exc = 0;
+    for (const l of linhas) {
+      if (l.op === 1) inc++; else if (l.op === 7) exc++;
+      const bruto = l.vals[LX.NUM_CPF], cls = classifyCpf(bruto);
+      if (cls.invalid) invalid.push({ origem: l.arquivo, cpfBruto: bruto, nome: titleCase(l.vals[LX.NOME_ASSOCIADO]), empresa: l.empresa, motivo: cls.reason });
+      if (!l.op) { revisar.push(item(l, "Sem código de operação (1 ou 7)")); continue; }
+      const d = digitsOnly(bruto);
+      if (!d || d.length > 11) { revisar.push(item(l, "CPF ausente ou com dígitos a mais: não entrou no cruzamento")); continue; }
+      const cpf = cpfKey(bruto);
+      if (!porCpf.has(cpf)) porCpf.set(cpf, []);
+      porCpf.get(cpf).push(l);
+    }
+    for (const ls of porCpf.values()) {
+      const ops = new Set(ls.map(l => l.op));
+      if (ops.size > 1) ls.forEach(l => revisar.push(item(l, "Inclusão e exclusão do mesmo CPF (" + (l.op === 1 ? "esta é a inclusão)" : "esta é a exclusão)"))));
+      else if (ls.length > 1) ls.slice(1).forEach(l => revisar.push(item(l, (l.op === 1 ? "Inclusão" : "Exclusão") + " repetida: já consta em " + ls[0].arquivo)));
+    }
+    return { mov: true, linhas, porCpf, invalid, revisar, inc, exc, arquivos, activeTotal: linhas.length, atencao: arquivos.some(a => a.nivel === "atencao") };
+  }
+
+  function situacaoLayout(p, nome) {
+    const avisos = [], notas = [];
+    if (!p.linhas.length) avisos.push("nenhuma linha preenchida");
+    if (p.foraDoLayout) avisos.push(p.foraDoLayout + " linha(s) com dados em colunas fora do layout, que não entram na unificada");
+    const semOp = p.linhas.filter(l => !l.op).length;
+    if (semOp) notas.push(semOp + " linha(s) sem código de operação");
+    if (p.faltam.length) notas.push("colunas ausentes: " + p.faltam.slice(0, 4).join(", ") + (p.faltam.length > 4 ? "…" : ""));
+    const i = p.linhas.filter(l => l.op === 1).length, e = p.linhas.filter(l => l.op === 7).length;
+    const resumo = i + " inclusão(ões), " + e + " exclusão(ões)";
+    return { nome, ativos: p.linhas.length, nivel: avisos.length ? "atencao" : "ok", situacao: (avisos.length ? "Atenção: " + avisos.join("; ") + ". " : "") + [resumo, ...notas].join("; ") };
+  }
+
+  const pausa = () => new Promise(ok => setTimeout(ok, 0));
+
+  async function parseZip(file, progresso) {
+    if (!window.JSZip) throw new Error("o leitor de .zip não carregou. Recarregue a página.");
+    const entries = [];
+    await listZip(await file.arrayBuffer(), "", 1, entries);
+    entries.sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR", { numeric: true }));
+    const total = entries.filter(e => e.buf).length;
+    if (!total) throw new Error("nenhuma planilha legível dentro do .zip.");
+
+    // 1) ler cada planilha e reconhecer o tipo
+    let lidos = 0;
+    for (const e of entries) {
+      if (!e.buf) continue;
+      progresso(`lendo ${++lidos} de ${total}…`);
+      await pausa();
+      try {
+        const info = pickDataSheet(readWorkbookBuffer(e.nome, e.buf));
+        if (!info) throw new Error("planilha vazia");
+        e.info = info;
+        if (info.layout) e.lay = parseLayout(info, e.nome);
+        else {
+          e.base = parseFutura(info);
+          if (e.base.error) throw new Error("não encontrei uma coluna de CPF");
+        }
+      } catch (err) {
+        e.base = e.lay = null;
+        const m = /password|encrypt/i.test(err.message) ? "planilha protegida por senha"
+          : /[a-z] (file|zip|data)|unsupported|corrupt|invalid|undefined/i.test(err.message) ? "arquivo corrompido ou inválido" : err.message;
+        e.erro = "Não foi lido: " + m;
+      }
+      e.buf = null;
+      if (e.info) e.info.rows = null;
+    }
+
+    const arquivos = [];
+    const semLeitura = e => e.ignorado ? { nome: e.nome, ativos: null, nivel: "info", situacao: "Ignorado: não é planilha" }
+      : e.erro ? { nome: e.nome, ativos: null, nivel: "atencao", situacao: e.erro } : null;
+
+    // 2a) layouts de movimentação: todas as linhas numa planilha só
+    if (entries.some(e => e.lay)) {
+      const linhas = [];
+      for (const e of entries) {
+        const ruim = semLeitura(e);
+        if (ruim) { arquivos.push(ruim); continue; }
+        if (!e.lay || e.lay.unificada) {
+          arquivos.push({ nome: e.nome, ativos: null, nivel: "atencao", situacao: e.lay ? "Ficou de fora: já é uma planilha unificada, repetiria as linhas" : "Ficou de fora: não está no layout de movimentação" });
+          continue;
+        }
+        for (const l of e.lay.linhas) linhas.push(l);
+        arquivos.push(situacaoLayout(e.lay, e.nome));
+      }
+      if (!linhas.length) throw new Error("nenhuma linha de movimentação preenchida no .zip.");
+      return fecharMov(linhas, arquivos);
+    }
+
+    // 2b) bases de ativos: uma lista única por CPF
+    const map = new Map(), invalid = [], repetidos = [];
+    for (const e of entries) {
+      const ruim = semLeitura(e);
+      if (ruim) { arquivos.push(ruim); continue; }
+      const p = e.base, info = e.info;
+      let rep = 0;
+      for (const [cpf, rec] of p.map) {
+        const ja = map.get(cpf);
+        if (ja) {
+          rep++;
+          repetidos.push({ cpf, nome: ja.nome || rec.nome, mantido: ja.arquivo, empresaMantida: ja.empresa, repetido: e.nome, empresaRepetida: rec.empresa });
+        } else map.set(cpf, Object.assign(rec, { arquivo: e.nome }));
+      }
+      for (const x of p.invalid) invalid.push(Object.assign(x, { arquivo: e.nome }));
+      const avisos = [];
+      if (!p.map.size) avisos.push("nenhuma vida ativa encontrada");
+      if (info.outrasAbas.length) avisos.push("só a aba “" + info.name + "” foi lida; também têm CPF: " + info.outrasAbas.join(", "));
+      if (p.statusInativos) avisos.push(p.statusInativos + " linha(s) com status de inativo/excluído entraram como ativas, pois não têm data fim");
+      const notas = [];
+      if (rep) notas.push(rep + " já estava(m) em outro arquivo");
+      if (p.invalid.length) notas.push(p.invalid.length + " CPF(s) inválido(s)");
+      arquivos.push({
+        nome: e.nome, ativos: p.map.size, nivel: avisos.length ? "atencao" : "ok",
+        situacao: (avisos.length ? "Atenção: " : "Lido") + [...avisos, ...(avisos.length ? notas : [])].join("; ") + (!avisos.length && notas.length ? ": " + notas.join("; ") : ""),
+      });
+    }
+    if (!map.size) throw new Error("nenhuma vida ativa com CPF nas planilhas do .zip.");
+    return { map, invalid, arquivos, repetidos, activeTotal: map.size, atencao: arquivos.some(a => a.nivel === "atencao") };
+  }
+
   // ---------- state ----------
   const state = {
     atual: null,   // { file, parsed }
@@ -1244,61 +1529,116 @@
     const nameEl = document.getElementById("dz-" + kind + "-name");
     const badgeEl = document.getElementById("dz-" + kind + "-badge");
 
+    const vez = handleFile["vez_" + kind] = (handleFile["vez_" + kind] || 0) + 1; // só a última leitura vale
+    state[kind] = null;
+    updateProcessButton();
     zone.classList.remove("errored", "filled");
     fileRow.style.display = "flex";
     nameEl.textContent = file.name;
     badgeEl.textContent = "lendo…";
 
     try {
-      const wb = await readWorkbook(file);
-      const sheetInfo = pickDataSheet(wb);
-      if (!sheetInfo) throw new Error("Planilha vazia ou ilegível.");
-      const parsed = kind === "atual" ? parseAtual(sheetInfo)
-        : kind === "futura" ? parseFutura(sheetInfo)
-        : parseInadimplentes(sheetInfo);
-      if (parsed.error) throw new Error(parsed.error);
+      let parsed;
+      if (/\.zip$/i.test(file.name)) {
+        if (kind !== "futura") throw new Error("o .zip vai no campo Base futura.");
+        parsed = await parseZip(file, t => { badgeEl.textContent = t; });
+      } else {
+        const sheetInfo = pickDataSheet(readWorkbookBuffer(file.name, await file.arrayBuffer()));
+        if (!sheetInfo) throw new Error("Planilha vazia ou ilegível.");
+        if (sheetInfo.layout && kind !== "futura") throw new Error("este é o layout de movimentação das empresas; ele vai no campo Base futura.");
+        if (sheetInfo.layout) {
+          const p = parseLayout(sheetInfo, file.name);
+          if (!p.linhas.length) throw new Error("nenhuma linha de movimentação preenchida.");
+          parsed = fecharMov(p.linhas, [situacaoLayout(p, file.name)]);
+        } else {
+          parsed = kind === "atual" ? parseAtual(sheetInfo)
+            : kind === "futura" ? parseFutura(sheetInfo)
+            : parseInadimplentes(sheetInfo);
+        }
+        if (parsed.error) throw new Error(parsed.error);
+      }
+      if (vez !== handleFile["vez_" + kind]) return;
 
       state[kind] = { file, parsed };
+      if (kind === "futura") renderUnif();
       zone.classList.add("filled");
       uploadFileCopy(kind, file); // melhor-esforço: guarda cópia para controle interno
       if (kind === "inadimplentes") {
         badgeEl.textContent = `${parsed.activeTotal.toLocaleString("pt-BR")} vidas`;
       } else {
-        badgeEl.textContent = `${parsed.activeTotal.toLocaleString("pt-BR")} ativos`;
+        badgeEl.textContent = parsed.activeTotal.toLocaleString("pt-BR") + (parsed.mov ? " movimentações" : " ativos");
       }
+      const lidas = parsed.mov ? "movimentações" : "vidas ativas";
 
       // Se já existe um resultado na tela (o usuário já clicou em "Processar"
       // antes), reprocessa automaticamente agora — assim anexar/trocar a
       // planilha de inadimplência (ou qualquer outra) depois de já ter
       // processado nunca deixa o resultado desatualizado. Base atual é
       // opcional: com só a base futura já dá pra reprocessar.
-      if (state.result && state.futura) {
+      // Exceção: .zip com arquivos a conferir espera a confirmação do usuário.
+      if (state.result && unifPendente()) {
+        esconderResultado();
+        toast(`${file.name} lido: confira os itens em vermelho antes de processar.`, 5500);
+      } else if (state.result && state.futura) {
         const outcome = processData();
         if (kind === "inadimplentes") {
           toast(`${file.name} lido: ${parsed.activeTotal.toLocaleString("pt-BR")} vidas marcadas para exclusão por inadimplência. Resultado atualizado.`, 5500);
         } else {
-          toast(`${file.name} lido: ${parsed.activeTotal.toLocaleString("pt-BR")} vidas ativas identificadas. Resultado atualizado.`, 5500);
+          toast(`${file.name} lido: ${parsed.activeTotal.toLocaleString("pt-BR")} ${lidas} identificadas. Resultado atualizado.`, 5500);
         }
         inadimplenciaToast(outcome);
       } else if (kind === "inadimplentes") {
         toast(`${file.name} lido: ${parsed.activeTotal.toLocaleString("pt-BR")} vidas marcadas para exclusão por inadimplência.`);
       } else {
-        toast(`${file.name} lido: ${parsed.activeTotal.toLocaleString("pt-BR")} vidas ativas identificadas.`);
+        toast(`${file.name} lido: ${parsed.activeTotal.toLocaleString("pt-BR")} ${lidas} identificadas.`);
       }
     } catch (err) {
+      if (vez !== handleFile["vez_" + kind]) return;
       state[kind] = null;
+      if (kind === "futura") { renderUnif(); esconderResultado(); }
       zone.classList.add("errored");
       badgeEl.textContent = "erro";
       toast("Não consegui ler esse arquivo: " + err.message, 4500);
     }
+    document.getElementById("input-" + kind).value = ""; // permite anexar de novo o mesmo arquivo corrigido
     updateProcessButton();
   }
 
   function updateProcessButton() {
     // Base atual é opcional: só a base futura já é suficiente pra gerar a
     // análise (100% das linhas da futura viram pendência de inclusão).
-    document.getElementById("btn-process").disabled = !state.futura;
+    document.getElementById("btn-process").disabled = !state.futura || unifPendente();
   }
+
+  // .zip com algo que não foi lido: só processa depois que o usuário confirma
+  function unifPendente() {
+    return !!(state.futura && state.futura.parsed.atencao && !document.getElementById("unif-ack").checked);
+  }
+  document.getElementById("unif-ack").addEventListener("change", updateProcessButton);
+
+  function esconderResultado() {
+    state.result = null;
+    document.getElementById("results").classList.remove("show");
+  }
+
+  function renderUnif() {
+    const p = state.futura && state.futura.parsed;
+    const box = document.getElementById("unif");
+    document.getElementById("unif-ack").checked = false;
+    box.hidden = !(p && p.arquivos);
+    if (box.hidden) return;
+    const n = v => v.toLocaleString("pt-BR");
+    const lidos = p.arquivos.filter(a => a.ativos != null).length;
+    const semOp = p.mov ? p.linhas.length - p.inc - p.exc : 0;
+    document.getElementById("unif-col").textContent = p.mov ? "Linhas" : "Vidas ativas";
+    document.getElementById("unif-resumo").textContent = p.mov
+      ? `${n(lidos)} planilha(s) no layout de movimentação, ${n(p.linhas.length)} linhas: ${n(p.inc)} inclusões, ${n(p.exc)} exclusões` + (semOp ? `, ${n(semOp)} sem código` : "") + `. ${n(p.revisar.length)} linha(s) para revisar.`
+      : `${n(lidos)} planilha(s) lida(s), ${n(p.map.size)} vidas únicas, ${n(p.repetidos.length)} repetição(ões) entre arquivos removida(s)`;
+    document.getElementById("unif-body").innerHTML = [...p.arquivos].sort((a, b) => (b.nivel === "atencao") - (a.nivel === "atencao")).map(a =>
+      `<tr><td>${escapeHtml(a.nome)}</td><td class="num">${a.ativos == null ? "—" : n(a.ativos)}</td><td class="${a.nivel}">${escapeHtml(a.situacao)}</td></tr>`).join("");
+    document.getElementById("unif-ack-row").hidden = !p.atencao;
+  }
+
 
   setupDropzone("dz-atual", "input-atual", "atual");
   setupDropzone("dz-futura", "input-futura", "futura");
@@ -1384,6 +1724,46 @@
   // quanto para reprocessar automaticamente se o usuário anexar/trocar um
   // arquivo (inclusive a planilha opcional de inadimplência) depois de já
   // ter processado uma vez, para que o resultado nunca fique desatualizado.
+  // Movimentações do mês (layout das empresas) x base atual: o que cada
+  // inclusão/exclusão pedida realmente muda. Sem base atual, vale o pedido.
+  function cruzarMov(p) {
+    const atual = state.atual ? state.atual.parsed.map : null;
+    const incluir = [], excluir = [], revisar = p.revisar.slice(), titularesFora = new Map();
+    let okCount = 0;
+    const semEfeito = (l, motivo) => { okCount++; revisar.push({ motivo, cpfBruto: l.vals[LX.NUM_CPF], nome: titleCase(l.vals[LX.NOME_ASSOCIADO]), empresa: l.empresa, arquivo: l.arquivo }); };
+    for (const [cpf, ls] of p.porCpf) {
+      if (new Set(ls.map(l => l.op)).size > 1) continue; // inclusão e exclusão juntas: está em Revisar
+      const l = ls[0], v = l.vals, ativo = atual && atual.get(cpf), dep = /^D/i.test(v[LX.TIPO_ASSOCIADO]);
+      if (l.op === 1) {
+        if (ativo) { semEfeito(l, "Inclusão de quem já está ativo na base atual"); continue; }
+        incluir.push({
+          cpf, nome: titleCase(v[LX.NOME_ASSOCIADO]), tipo: dep ? "Dependente" : "Titular", tipoCode: dep ? 2 : 1, relText: v[LX.COD_DEPENDENCIA],
+          empresa: l.empresa, plano: v[LX.COD_PLANO], nascimento: v[LX.DATA_NASCIMENTO], cnpj: v[LX["CNPJ EMPRESA"]], nomeMae: titleCase(v[LX.NOME_MAE]),
+          sexo: v[LX.IND_SEXO], cartaoSaude: "", logradouro: [v[LX.NOM_LOGRADOURO], v[LX.NUM_ENDERECO]].filter(Boolean).join(","),
+          complemento: v[LX.COMPLEMENTO], bairro: v[LX.NOME_BAIRRO], cep: v[LX.NUM_CEP], cidade: v[LX.NOME_CIDADE], celular: v[LX.NUM_CELULAR_1], dtInicio: "",
+        });
+      } else if (ativo) {
+        excluir.push(ativo);
+        if (!normHeader(ativo.categoria).includes("DEPEND")) titularesFora.set(normHeader(ativo.nome), l);
+      } else if (atual) {
+        semEfeito(l, "Exclusão de quem não está ativo na base atual");
+      } else {
+        excluir.push({ cpf, nome: titleCase(v[LX.NOME_ASSOCIADO]), titular: "", empresa: l.empresa, categoria: dep ? "Dependente" : "Titular", parentesco: "", plano: v[LX.COD_PLANO], matricula: "", dataAdesao: "", nascimento: v[LX.DATA_NASCIMENTO], centroCusto: "" });
+      }
+    }
+    excluir.forEach(r => { r.origem = "Movimentação do mês"; });
+    if (atual) {
+      const saindo = new Set(excluir.map(r => r.cpf));
+      for (const r of atual.values()) {
+        if (!normHeader(r.categoria).includes("DEPEND") || saindo.has(r.cpf)) continue;
+        const l = titularesFora.get(normHeader(r.titular));
+        if (l) revisar.push({ motivo: "Dependente ativo de titular que está sendo excluído (" + r.titular + ")", cpfBruto: formatCpf(r.cpf), nome: r.nome, empresa: l.empresa, arquivo: "Base atual" });
+      }
+    }
+    revisar.sort((a, b) => a.motivo.localeCompare(b.motivo, "pt-BR") || a.nome.localeCompare(b.nome, "pt-BR"));
+    return { incluir, excluir, revisar, okCount };
+  }
+
   function processData() {
     // Base atual é opcional: sem ela, não há nada pra cruzar — assume-se que
     // nada está ativo hoje, então 100% da base futura entra como pendente de
@@ -1392,19 +1772,22 @@
     if (!state.futura) return null;
     try {
       const atualMap = state.atual ? state.atual.parsed.map : new Map();
-      const futuraMap = state.futura.parsed.map;
+      const mov = state.futura.parsed.mov ? cruzarMov(state.futura.parsed) : null;
+      const futuraMap = mov ? state.futura.parsed.porCpf : state.futura.parsed.map;
 
-      const incluir = [];
-      for (const [cpf, rec] of futuraMap) {
-        if (!atualMap.has(cpf)) incluir.push(rec);
+      const incluir = mov ? mov.incluir : [];
+      const excluir = mov ? mov.excluir : [];
+      let okCount = mov ? mov.okCount : 0;
+      if (!mov) {
+        for (const [cpf, rec] of futuraMap) {
+          if (!atualMap.has(cpf)) incluir.push(rec);
+        }
+        for (const [cpf, rec] of atualMap) {
+          if (!futuraMap.has(cpf)) excluir.push(rec);
+        }
+        excluir.forEach(r => { r.origem = "Atual x Futura"; });
+        for (const cpf of atualMap.keys()) if (futuraMap.has(cpf)) okCount++;
       }
-      const excluir = [];
-      for (const [cpf, rec] of atualMap) {
-        if (!futuraMap.has(cpf)) excluir.push(rec);
-      }
-      excluir.forEach(r => { r.origem = "Atual x Futura"; });
-      let okCount = 0;
-      for (const cpf of atualMap.keys()) if (futuraMap.has(cpf)) okCount++;
 
       // exclusão por inadimplência (opcional): essas vidas entram na lista de
       // exclusão mesmo que ainda constem ativas na base futura, e vetam uma
@@ -1457,9 +1840,9 @@
       ];
       invalidos.sort((a,b) => a.origem.localeCompare(b.origem, "pt-BR") || a.nome.localeCompare(b.nome, "pt-BR"));
 
-      const totalUnicas = new Set([...atualMap.keys(), ...futuraMap.keys()]).size;
+      const totalUnicas = mov ? futuraMap.size : new Set([...atualMap.keys(), ...futuraMap.keys()]).size;
 
-      state.result = { incluir, excluir, okCount, totalUnicas, invalidos };
+      state.result = { incluir, excluir, okCount, totalUnicas, invalidos, revisar: mov ? mov.revisar : null };
       renderResults();
       return { adicionadosPorInadimplencia, removidosDeInclusao };
     } catch (err) {
@@ -1497,6 +1880,17 @@
   });
 
   function renderResults() {
+    if (!state.result.revisar && state.activeTab === "revisar") state.activeTab = "incluir";
+    const mov = !!state.result.revisar;
+    document.getElementById("tab-revisar").hidden = !mov;
+    document.getElementById("tab-chip-revisar").textContent = mov ? state.result.revisar.length.toLocaleString("pt-BR") : "0";
+    document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === state.activeTab));
+    document.getElementById("btn-download").textContent = `Baixar planilha (.xlsx, ${mov ? 4 : 3} abas)`;
+    const lbl = (id, t) => { document.getElementById(id).nextElementSibling.textContent = t; };
+    lbl("stat-incluir", mov ? "Inclusões a fazer — pedidas no mês e ausentes na base atual" : "Pendentes de inclusão — ativos na base futura, ausentes na atual");
+    lbl("stat-excluir", mov ? "Exclusões a fazer — pedidas no mês e ainda ativas na base atual" : "Pendentes de exclusão — ativos na base atual, ausentes na futura");
+    lbl("stat-ok", mov ? "Pedidos sem efeito — inclusão de quem já está ativo ou exclusão de quem já saiu" : "Já batem nas duas bases — nenhuma ação necessária");
+    lbl("stat-total", mov ? "CPFs únicos nas movimentações do mês" : "Vidas ativas analisadas ao todo (atual + futura, únicas)");
     const { incluir, excluir, okCount, totalUnicas, invalidos } = state.result;
     document.getElementById("stat-incluir").textContent = incluir.length.toLocaleString("pt-BR");
     document.getElementById("stat-excluir").textContent = excluir.length.toLocaleString("pt-BR");
@@ -1519,16 +1913,19 @@
   });
 
   const TAB_DESC = {
+    revisar: "Casos que precisam de decisão sua e não entram sozinhos nas inclusões ou exclusões: CPF incluído e excluído no mesmo mês, pedidos repetidos ou sem efeito, dependentes de titular excluído.",
     incluir: "Pessoas que estão ativas na base futura mas ainda não constam na base atual — precisam ser incluídas. No arquivo baixado, esta aba já sai no layout de movimentação da Metlife (mesmas colunas de INCLUSÕES); campos que nenhuma das bases traz ficam em branco para preenchimento manual.",
     excluir: "Pessoas que ainda estão ativas na base atual mas não aparecem (ativas) na base futura — precisam ser excluídas. Inclui também quem veio da planilha de exclusão por inadimplência, quando anexada (coluna Origem). No arquivo baixado, esta aba já sai no layout de movimentação da Metlife (mesmas colunas de EXCLUSÕES); campos que nenhuma das bases traz ficam em branco para preenchimento manual.",
     invalido: "Registros com CPF que não passou na validação (ausente, com dígito verificador incorreto ou com todos os dígitos iguais). Continuam entrando no cruzamento acima quando têm 11 dígitos — aparecem aqui só para revisão.",
   };
   const TAB_EMPTY = {
+    revisar: "Nada para revisar.",
     incluir: "Nenhuma pendência nesta categoria.",
     excluir: "Nenhuma pendência nesta categoria.",
     invalido: "Nenhum CPF inválido encontrado.",
   };
   const TAB_COLS = {
+    revisar: [["Motivo","motivo",false], ["CPF","cpfBruto",true], ["Nome","nome",false], ["Empresa","empresa",false], ["Arquivo","arquivo",false]],
     incluir: [["CPF","cpf",true], ["Nome","nome",false], ["Tipo","tipo",false], ["Empresa / Contrato","empresa",false], ["Plano","plano",false], ["Nascimento","nascimento",false]],
     excluir: [["CPF","cpf",true], ["Nome","nome",false], ["Origem","origem",false], ["Titular da família","titular",false], ["Empresa","empresa",false], ["Categoria","categoria",false], ["Matrícula","matricula",true], ["Data de adesão","dataAdesao",false]],
     invalido: [["Origem","origem",false], ["CPF (como está na planilha)","cpfBruto",true], ["Nome","nome",false], ["Empresa / Contrato","empresa",false], ["Motivo","motivo",false]],
@@ -1537,8 +1934,10 @@
   function renderTable() {
     if (!state.result) return;
     const tab = state.activeTab;
-    const rows = tab === "incluir" ? state.result.incluir : tab === "excluir" ? state.result.excluir : state.result.invalidos;
-    document.getElementById("table-desc").textContent = TAB_DESC[tab];
+    const rows = tab === "incluir" ? state.result.incluir : tab === "excluir" ? state.result.excluir : tab === "revisar" ? state.result.revisar : state.result.invalidos;
+    document.getElementById("table-desc").textContent = (state.result.revisar && tab !== "revisar" && tab !== "invalido"
+      ? (tab === "incluir" ? "Inclusões pedidas nas movimentações do mês para quem ainda não está na base atual." : "Exclusões pedidas nas movimentações do mês, e a planilha de inadimplência quando anexada.") + " O arquivo baixado sai no layout de movimentação da Metlife."
+      : TAB_DESC[tab]);
 
     const head = document.getElementById("table-head");
     const body = document.getElementById("table-body");
@@ -1571,6 +1970,79 @@
   }
 
   // ---------- download ----------
+  async function saveWorkbook(wb, prefixo) {
+    const wbArray = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+    // XLSX's "array" output type can be a plain byte Array or a typed array
+    // depending on version — normalize to Uint8Array so the Blob is built
+    // from real binary data either way.
+    const blob = new Blob([new Uint8Array(wbArray)], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+
+    const today = new Date();
+    const stamp = `${today.getFullYear()}${String(today.getMonth()+1).padStart(2,"0")}${String(today.getDate()).padStart(2,"0")}`;
+    const filename = `${prefixo}-${stamp}.xlsx`;
+
+    const downloads = window.claude ? await window.claude.use("downloads").catch(() => null) : null;
+    if (downloads) {
+      try {
+        const res = await downloads.save({ filename, data: blob });
+        toast(res.status === "saved" ? "Planilha salva com sucesso." : "Planilha entregue.");
+      } catch (err) {
+        if (err && err.code === "declined") {
+          // user said no, nothing else to do
+        } else {
+          toast("Não consegui salvar o arquivo: " + (err && err.message ? err.message : "erro desconhecido"), 4500);
+        }
+      }
+    } else {
+      // plain-browser fallback (e.g. running outside claude.ai, like a self-hosted copy)
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      toast("Planilha baixada.");
+    }
+  }
+
+  document.getElementById("btn-unif").addEventListener("click", async () => {
+    const p = state.futura && state.futura.parsed;
+    if (!p || !p.arquivos) return;
+    const btn = document.getElementById("btn-unif");
+    btn.disabled = true;
+    try {
+      const wb = XLSX.utils.book_new();
+      const aba = (nome, cols, rows) => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([cols, ...rows]), nome);
+      if (p.mov) {
+        aba("Movimentação Unificada", ["Empresa", "Arquivo de Origem", "Tipo de Layout", ...LAYOUT],
+          p.linhas.map(l => [l.empresa, l.arquivo, l.tipo, ...l.vals.map(v => v === "" ? null : v)]));
+        const ws = wb.Sheets["Movimentação Unificada"];
+        ws["!autofilter"] = { ref: ws["!ref"] };
+        ws["!cols"] = [40, 50, 16, 20].concat(Array(LAYOUT.length - 1).fill(18)).map(wch => ({ wch }));
+        aba("Revisar", ["Motivo", "CPF", "Nome", "Empresa", "Arquivo"], p.revisar.map(r => [r.motivo, r.cpfBruto, r.nome, r.empresa, r.arquivo]));
+        aba("CPFs Invalidos", ["Arquivo", "CPF (como está na planilha)", "Nome", "Empresa", "Motivo"], p.invalid.map(r => [r.origem, r.cpfBruto, r.nome, r.empresa, r.motivo]));
+        aba("Arquivos", ["Arquivo", "Linhas", "Situação"], p.arquivos.map(a => [a.nome, a.ativos, a.situacao]));
+        await saveWorkbook(wb, "geral-unificada");
+        return;
+      }
+      aba("Base Unificada", ["CPF", "Nome", "Tipo", "Empresa / Contrato", "Plano", "Nascimento", "Arquivo de origem"],
+        [...p.map.values()].sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"))
+          .map(r => [formatCpf(r.cpf), r.nome, r.tipo, r.empresa, r.plano, r.nascimento, r.arquivo]));
+      aba("Repetidos", ["CPF", "Nome", "Arquivo mantido", "Empresa mantida", "Também aparece em", "Empresa nesse arquivo"],
+        p.repetidos.map(r => [formatCpf(r.cpf), r.nome, r.mantido, r.empresaMantida, r.repetido, r.empresaRepetida]));
+      aba("Dados Invalidos", ["CPF (como está na planilha)", "Nome", "Empresa / Contrato", "Motivo", "Arquivo"],
+        p.invalid.map(r => [r.cpfBruto, r.nome, r.empresa, r.motivo, r.arquivo]));
+      aba("Arquivos", ["Arquivo", "Vidas ativas", "Situação"], p.arquivos.map(a => [a.nome, a.ativos, a.situacao]));
+      await saveWorkbook(wb, "base-unificada");
+    } catch (err) {
+      toast("Não consegui gerar a planilha: " + err.message, 4500);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   document.getElementById("btn-download").addEventListener("click", async () => {
     if (!state.result) return;
     const btn = document.getElementById("btn-download");
@@ -1610,40 +2082,10 @@
       XLSX.utils.book_append_sheet(wb, wsExcluir, "Pendencias Exclusao");
       XLSX.utils.book_append_sheet(wb, wsInvalidos, "Dados Invalidos");
 
-      const wbArray = XLSX.write(wb, { bookType: "xlsx", type: "array" });
-      // XLSX's "array" output type can be a plain byte Array or a typed array
-      // depending on version — normalize to Uint8Array so the Blob is built
-      // from real binary data either way.
-      const blob = new Blob([new Uint8Array(wbArray)], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+      if (state.result.revisar) XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["Motivo", "CPF", "Nome", "Empresa", "Arquivo"],
+        ...state.result.revisar.map(r => [r.motivo, r.cpfBruto, r.nome, r.empresa, r.arquivo])]), "Revisar");
 
-      const today = new Date();
-      const stamp = `${today.getFullYear()}${String(today.getMonth()+1).padStart(2,"0")}${String(today.getDate()).padStart(2,"0")}`;
-      const filename = `move-group-pendencias-${stamp}.xlsx`;
-
-      const downloads = window.claude ? await window.claude.use("downloads").catch(() => null) : null;
-      if (downloads) {
-        try {
-          const res = await downloads.save({ filename, data: blob });
-          toast(res.status === "saved" ? "Planilha salva com sucesso." : "Planilha entregue.");
-        } catch (err) {
-          if (err && err.code === "declined") {
-            // user said no, nothing else to do
-          } else {
-            toast("Não consegui salvar o arquivo: " + (err && err.message ? err.message : "erro desconhecido"), 4500);
-          }
-        }
-      } else {
-        // plain-browser fallback (e.g. running outside claude.ai, like a self-hosted copy)
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 4000);
-        toast("Planilha baixada.");
-      }
+      await saveWorkbook(wb, "move-group-pendencias");
     } catch (err) {
       toast("Não consegui gerar a planilha: " + (err && err.message ? err.message : "erro desconhecido"), 4500);
     } finally {
