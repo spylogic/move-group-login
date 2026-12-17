@@ -1,0 +1,14 @@
+{
+  "name": "move-group",
+  "private": true,
+  "scripts": {
+    "test": "bash test/run.sh",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "jszip": "^3.10.1",
+    "playwright-core": "^1.47.0",
+    "wrangler": "^4.175.0",
+    "xlsx": "^0.18.5"
+  }
+}

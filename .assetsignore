@@ -1,0 +1,14 @@
+# Só index.html e admin.html são entregues como site. Nada mais deste repositório.
+.git
+.github
+worker
+test
+node_modules
+wrangler.jsonc
+package.json
+package-lock.json
+.assetsignore
+.gitignore
+.dev.vars
+*.xlsx
+*.md

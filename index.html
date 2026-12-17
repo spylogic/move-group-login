@@ -622,15 +622,8 @@
   <div class="login-card">
     <p class="eyebrow">Acesso restrito</p>
     <h1>Move Group</h1>
-    <p class="lede">Informe seu login e senha para continuar.</p>
-    <form id="login-form">
-      <label for="login-user">Login</label>
-      <input type="text" id="login-user" autocomplete="username" required>
-      <label for="login-pass">Senha</label>
-      <input type="password" id="login-pass" autocomplete="current-password" required>
-      <button type="submit" id="login-submit">Entrar</button>
-      <p class="login-error" id="login-error" style="display:none"></p>
-    </form>
+    <p class="lede" id="login-status">Verificando seu acesso…</p>
+    <p class="login-error" id="login-error" style="display:none"></p>
   </div>
 </div>
 
@@ -1653,22 +1646,20 @@
   // privado — não dispara login nenhum a partir do clique, nenhuma senha
   // passa por aqui, e os dados dos beneficiários (CPF, plano) não ficam
   // publicamente baixáveis.
-  const WORKER_URL = "https://move-group-data-relay.pedromourabsbdf.workers.dev/";
+  const WORKER_URL = "/api/"; // mesmo endereço do site, atrás do Cloudflare Access
 
   // Guarda uma cópia de cada planilha anexada (Base Atual, Base Futura,
   // Exclusão Inadimplentes) no repositório privado, para controle interno —
   // "melhor esforço": se a rede falhar ou o Worker estiver fora do ar, o
   // site continua funcionando normalmente, só não fica essa cópia salva.
   function uploadFileCopy(kind, file) {
-    if (!WORKER_URL || WORKER_URL.includes("SEU-SUBDOMINIO")) return;
-    const user = sessionStorage.getItem("mg_user") || "desconhecido";
+    if (!WORKER_URL) return;
     file.arrayBuffer().then(buf => {
       fetch(WORKER_URL + "upload-file", {
         method: "POST",
         headers: {
-          "X-User": user,
           "X-Kind": kind,
-          "X-Filename": file.name,
+          "X-Filename": encodeURIComponent(file.name),
         },
         body: buf,
       }).catch(() => {});
@@ -1683,17 +1674,13 @@
   }
 
   async function fetchAutoMeta() {
-    const r = await fetch(WORKER_URL + "?file=meta&t=" + Date.now(), { cache: "no-store" });
+    const r = await fetch(WORKER_URL + "meta?t=" + Date.now(), { cache: "no-store" });
     if (!r.ok) throw new Error("a atualização automática ainda não foi publicada neste site.");
     return r.json();
   }
 
   document.getElementById("btn-auto-atualizar").addEventListener("click", async () => {
     const btn = document.getElementById("btn-auto-atualizar");
-    if (WORKER_URL.includes("SEU-SUBDOMINIO")) {
-      setAutoStatus("Atualização automática ainda não configurada neste site.", "error");
-      return;
-    }
     btn.disabled = true;
     setAutoStatus("Verificando a última atualização publicada…");
     try {
@@ -1703,7 +1690,7 @@
       }
 
       setAutoStatus("Baixando a base atual mais recente…");
-      const resp = await fetch(WORKER_URL + "?file=xlsx&t=" + Date.now(), { cache: "no-store" });
+      const resp = await fetch(WORKER_URL + "base?t=" + Date.now(), { cache: "no-store" });
       if (!resp.ok) throw new Error("não consegui baixar a planilha publicada.");
       const blob = await resp.blob();
       const file = new File([blob], "base-atual-metlife.xlsx", { type: blob.type });
@@ -2098,18 +2085,14 @@
 
 <script>
   // ---------- login gate ----------
-  // Autenticação simples no navegador: confere login/senha contra a planilha
-  // "usuarios.xlsx" publicada neste mesmo repositório. Não é um mecanismo de
-  // segurança forte (o site é 100% estático, então essa planilha é um
-  // arquivo público que qualquer pessoa pode abrir diretamente pela URL) —
-  // serve como uma trava de acesso simples, não como proteção de dados.
+  // O login de verdade é feito pelo Cloudflare Access ANTES de a página abrir:
+  // só chega aqui quem digitou um e-mail autorizado e o código recebido.
+  // Esta parte só pergunta ao servidor quem é a pessoa logada, mostra o
+  // conteúdo e registra o acesso. Não existe mais lista de senhas no site.
   (function () {
     const gate = document.getElementById("login-gate");
-    const form = document.getElementById("login-form");
-    const userInput = document.getElementById("login-user");
-    const passInput = document.getElementById("login-pass");
+    const statusEl = document.getElementById("login-status");
     const errorEl = document.getElementById("login-error");
-    const submitBtn = document.getElementById("login-submit");
     const logoutBtn = document.getElementById("logout-btn");
 
     function lockPage() {
@@ -2124,64 +2107,30 @@
       logoutBtn.style.display = "block";
     }
 
-    if (sessionStorage.getItem("mg_auth") === "1") {
-      unlockPage();
-    } else {
-      lockPage();
-    }
-
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      errorEl.style.display = "none";
-      submitBtn.disabled = true;
-      submitBtn.textContent = "Verificando…";
-      try {
-        const resp = await fetch("usuarios.xlsx", { cache: "no-store" });
-        if (!resp.ok) throw new Error("não consegui carregar a lista de usuários (HTTP " + resp.status + ")");
-        const buf = await resp.arrayBuffer();
-        const wb = XLSX.read(buf, { type: "array" });
-        const sheet = wb.Sheets[wb.SheetNames[0]];
-        const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: "" });
-        const dataRows = rows.slice(1); // 1ª linha = cabeçalho (LOGIN, SENHA)
-
-        const typedUser = userInput.value.trim().toLowerCase();
-        const typedPass = passInput.value;
-        const ok = dataRows.some(r =>
-          String(r[0] || "").trim().toLowerCase() === typedUser &&
-          String(r[1] || "") === typedPass
-        );
-
-        if (ok) {
-          sessionStorage.setItem("mg_auth", "1");
-          sessionStorage.setItem("mg_user", userInput.value.trim());
-          passInput.value = "";
-          unlockPage();
-          // registra o acesso (quem, quando) para controle interno — melhor
-          // esforço: se falhar (rede, Worker fora do ar), o login continua normal
-          try {
-            fetch("https://move-group-data-relay.pedromourabsbdf.workers.dev/log-access", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ user: userInput.value.trim() }),
-            }).catch(() => {});
-          } catch (e) {}
-        } else {
-          errorEl.textContent = "Login ou senha inválidos.";
-          errorEl.style.display = "block";
+    lockPage();
+    fetch("/api/me", { cache: "no-store", credentials: "same-origin" })
+      .then(r => {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      })
+      .then(me => {
+        sessionStorage.setItem("mg_user", me.email);
+        unlockPage();
+        if (sessionStorage.getItem("mg_logged") !== "1") {
+          sessionStorage.setItem("mg_logged", "1");
+          fetch("/api/log-access", { method: "POST", credentials: "same-origin" }).catch(() => {});
         }
-      } catch (err) {
-        errorEl.textContent = "Erro ao verificar login: " + err.message;
+      })
+      .catch(err => {
+        statusEl.textContent = "Não foi possível confirmar seu acesso.";
+        errorEl.textContent = "Recarregue a página para entrar de novo (" + err.message + ").";
         errorEl.style.display = "block";
-      } finally {
-        submitBtn.disabled = false;
-        submitBtn.textContent = "Entrar";
-      }
-    });
+      });
 
     logoutBtn.addEventListener("click", () => {
-      sessionStorage.removeItem("mg_auth");
       sessionStorage.removeItem("mg_user");
-      lockPage();
+      sessionStorage.removeItem("mg_logged");
+      window.location.href = "/cdn-cgi/access/logout";
     });
   })();
 </script>

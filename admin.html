@@ -225,13 +225,8 @@
   <div class="gate-card">
     <p class="eyebrow">Página de gestão</p>
     <h1>Move Group — Gestão</h1>
-    <p class="lede">Acesso restrito. Informe a senha de administrador para ver acessos e arquivos anexados.</p>
-    <form id="gate-form">
-      <label for="gate-pass">Senha de administrador</label>
-      <input type="password" id="gate-pass" autocomplete="current-password" required>
-      <button type="submit" id="gate-submit">Entrar</button>
-      <p class="gate-error" id="gate-error" style="display:none"></p>
-    </form>
+    <p class="lede" id="gate-status">Verificando seu acesso de administrador…</p>
+    <p class="gate-error" id="gate-error" style="display:none"></p>
   </div>
 </div>
 
@@ -313,7 +308,7 @@
     </div>
 
     <p style="margin-top:30px;font-size:12.5px;color:var(--ink-3);text-align:center;line-height:1.6">
-      Esta página usa uma senha separada da senha de login do site e não fica acessível a mais ninguém.
+      Esta página só abre para os e-mails de administrador configurados no servidor.
     </p>
   </div>
 </div>
@@ -324,15 +319,12 @@
 (function () {
   "use strict";
 
-  const WORKER_URL = "https://move-group-data-relay.pedromourabsbdf.workers.dev";
-  let adminPassword = "";
+  const WORKER_URL = "/api"; // mesmo endereço do site, atrás do Cloudflare Access
 
   const gateWrap = document.getElementById("gate-wrap");
   const dashboard = document.getElementById("dashboard");
-  const gateForm = document.getElementById("gate-form");
-  const gatePass = document.getElementById("gate-pass");
+  const gateStatus = document.getElementById("gate-status");
   const gateError = document.getElementById("gate-error");
-  const gateSubmit = document.getElementById("gate-submit");
 
   function toast(msg, ms) {
     const t = document.getElementById("toast");
@@ -363,7 +355,7 @@
   }
 
   async function fetchBaseStatus() {
-    const r = await fetch(WORKER_URL + "/?file=meta&t=" + Date.now(), { cache: "no-store" });
+    const r = await fetch(WORKER_URL + "/meta?t=" + Date.now(), { cache: "no-store" });
     if (!r.ok) throw new Error("HTTP " + r.status);
     return r.json();
   }
@@ -400,11 +392,8 @@
   }
 
   async function fetchList() {
-    const resp = await fetch(WORKER_URL + "/admin/list", {
-      headers: { "X-Admin-Password": adminPassword },
-      cache: "no-store",
-    });
-    if (resp.status === 401) throw new Error("senha de administrador inválida");
+    const resp = await fetch(WORKER_URL + "/admin/list", { cache: "no-store", credentials: "same-origin" });
+    if (resp.status === 401 || resp.status === 403) throw new Error("seu e-mail não tem acesso de administrador");
     if (!resp.ok) throw new Error("falha ao carregar (HTTP " + resp.status + ")");
     return resp.json();
   }
@@ -464,7 +453,7 @@
     btn.disabled = true;
     try {
       const url = WORKER_URL + "/admin/download?key=" + encodeURIComponent(upload.path) + "&filename=" + encodeURIComponent(upload.filename);
-      const resp = await fetch(url, { headers: { "X-Admin-Password": adminPassword } });
+      const resp = await fetch(url, { credentials: "same-origin" });
       if (!resp.ok) throw new Error("HTTP " + resp.status);
       const blob = await resp.blob();
       const objUrl = URL.createObjectURL(blob);
@@ -495,34 +484,19 @@
     }
   }
 
-  gateForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    gateError.style.display = "none";
-    gateSubmit.disabled = true;
-    gateSubmit.textContent = "Verificando…";
-    const typed = gatePass.value;
-    try {
-      adminPassword = typed;
-      await loadAll(false);
-      gatePass.value = "";
+  loadAll(false)
+    .then(() => {
       gateWrap.classList.add("hidden");
       dashboard.classList.remove("hidden");
-    } catch (err) {
-      adminPassword = "";
-      gateError.textContent = err.message === "senha de administrador inválida"
-        ? "Senha incorreta."
-        : "Erro ao verificar: " + err.message;
+    })
+    .catch(err => {
+      gateStatus.textContent = "Não foi possível abrir a gestão.";
+      gateError.textContent = err.message;
       gateError.style.display = "block";
-    } finally {
-      gateSubmit.disabled = false;
-      gateSubmit.textContent = "Entrar";
-    }
-  });
+    });
 
   document.getElementById("logout-btn").addEventListener("click", () => {
-    adminPassword = "";
-    dashboard.classList.add("hidden");
-    gateWrap.classList.remove("hidden");
+    window.location.href = "/cdn-cgi/access/logout";
   });
 
   document.getElementById("btn-refresh-accesses").addEventListener("click", () => loadAll(true));
