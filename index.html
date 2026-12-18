@@ -1048,7 +1048,7 @@
 
     const map = new Map();
     const invalid = [];
-    let activeTotal = 0;
+    let activeTotal = 0, repetidos = 0, semCpf = 0;
     let contratoGeral = "";
     for (const r of rows.slice(1)) {
       const rawCpf = r[idx.cpf];
@@ -1074,8 +1074,8 @@
       }
 
       const cpf = cpfKey(rawCpf);
-      if (!cpf) continue;
-      if (map.has(cpf)) continue; // keep first occurrence
+      if (!cpf) { semCpf++; continue; }
+      if (map.has(cpf)) { repetidos++; continue; } // mesma vida duas vezes: conta uma só
       map.set(cpf, {
         cpf,
         nome: titleCase(idx.nome >= 0 ? r[idx.nome] : ""),
@@ -1090,7 +1090,7 @@
         centroCusto: idx.centroCusto >= 0 ? r[idx.centroCusto] : "",
       });
     }
-    return { map, count: rows.length - 1, activeTotal, colsFound: idx, invalid, contrato: contratoGeral };
+    return { map, count: rows.length - 1, activeTotal, repetidos, semCpf, colsFound: idx, invalid, contrato: contratoGeral };
   }
 
   // ---------- BASE FUTURA parser (reference / target base) ----------
@@ -1566,9 +1566,12 @@
       if (kind === "inadimplentes") {
         badgeEl.textContent = `${parsed.activeTotal.toLocaleString("pt-BR")} vidas`;
       } else {
-        badgeEl.textContent = parsed.activeTotal.toLocaleString("pt-BR") + (parsed.mov ? " movimentações" : " ativos");
+        badgeEl.textContent = (parsed.mov ? parsed.activeTotal : parsed.map.size).toLocaleString("pt-BR") + (parsed.mov ? " movimentações" : " vidas");
       }
-      const lidas = parsed.mov ? "movimentações" : "vidas ativas";
+      const lidas = (parsed.mov ? "movimentações" : "vidas ativas") + (parsed.repetidos || parsed.semCpf
+        ? ` (de ${parsed.activeTotal.toLocaleString("pt-BR")} linhas: ` + [parsed.repetidos ? `${parsed.repetidos.toLocaleString("pt-BR")} de CPF repetido, contadas uma vez` : "", parsed.semCpf ? `${parsed.semCpf.toLocaleString("pt-BR")} sem CPF` : ""].filter(Boolean).join("; ") + ")"
+        : "");
+      const qtd = parsed.mov ? parsed.activeTotal : parsed.map ? parsed.map.size : parsed.activeTotal;
 
       // Se já existe um resultado na tela (o usuário já clicou em "Processar"
       // antes), reprocessa automaticamente agora — assim anexar/trocar a
@@ -1584,13 +1587,13 @@
         if (kind === "inadimplentes") {
           toast(`${file.name} lido: ${parsed.activeTotal.toLocaleString("pt-BR")} vidas marcadas para exclusão por inadimplência. Resultado atualizado.`, 5500);
         } else {
-          toast(`${file.name} lido: ${parsed.activeTotal.toLocaleString("pt-BR")} ${lidas} identificadas. Resultado atualizado.`, 5500);
+          toast(`${file.name} lido: ${qtd.toLocaleString("pt-BR")} ${lidas} identificadas. Resultado atualizado.`, 7000);
         }
         inadimplenciaToast(outcome);
       } else if (kind === "inadimplentes") {
         toast(`${file.name} lido: ${parsed.activeTotal.toLocaleString("pt-BR")} vidas marcadas para exclusão por inadimplência.`);
       } else {
-        toast(`${file.name} lido: ${parsed.activeTotal.toLocaleString("pt-BR")} ${lidas} identificadas.`);
+        toast(`${file.name} lido: ${qtd.toLocaleString("pt-BR")} ${lidas} identificadas.`, 7000);
       }
     } catch (err) {
       if (vez !== handleFile["vez_" + kind]) return;
@@ -1726,6 +1729,19 @@
   // ter processado uma vez, para que o resultado nunca fique desatualizado.
   // Movimentações do mês (layout das empresas) x base atual: o que cada
   // inclusão/exclusão pedida realmente muda. Sem base atual, vale o pedido.
+  // compara o nome do layout com o da base atual para o mesmo CPF:
+  // "igual" (só muda acento/maiúscula), "parecido" (abreviado, cortado, erro de digitação) ou "outra pessoa"
+  const LIGA = new Set(["DA", "DE", "DO", "DAS", "DOS", "E"]);
+  function confereNome(a, b) {
+    const pal = s => normHeader(s).replace(/[^A-Z ]/g, " ").split(" ").filter(w => w && !LIGA.has(w));
+    const x = pal(a), y = pal(b);
+    if (!x.length || !y.length) return "parecido";
+    if (x.join(" ") === y.join(" ")) return "igual";
+    const [menor, maior] = x.length <= y.length ? [x, y] : [y, x];
+    const comuns = menor.filter(w => maior.includes(w)).length;
+    return comuns / menor.length >= 0.5 ? "parecido" : "outra pessoa";
+  }
+
   function cruzarMov(p) {
     const atual = state.atual ? state.atual.parsed.map : null;
     const incluir = [], excluir = [], revisar = p.revisar.slice(), titularesFora = new Map();
@@ -1743,7 +1759,14 @@
           complemento: v[LX.COMPLEMENTO], bairro: v[LX.NOME_BAIRRO], cep: v[LX.NUM_CEP], cidade: v[LX.NOME_CIDADE], celular: v[LX.NUM_CELULAR_1], dtInicio: "",
         });
       } else if (ativo) {
-        excluir.push(ativo);
+        const nomeLayout = titleCase(v[LX.NOME_ASSOCIADO]);
+        const conf = confereNome(nomeLayout, ativo.nome);
+        if (conf === "outra pessoa") {
+          revisar.push({ motivo: "Exclusão com nome que não confere com o CPF: na base atual este CPF é de " + ativo.nome + " (confirme com a empresa antes de excluir)", cpfBruto: formatCpf(cpf), nome: nomeLayout, empresa: l.empresa, arquivo: l.arquivo });
+          continue;
+        }
+        // a base da MetLife vem sem acento: quando é a mesma grafia, vale o nome do layout, com acento
+        excluir.push(conf === "igual" ? Object.assign({}, ativo, { nome: nomeLayout }) : ativo);
         if (!normHeader(ativo.categoria).includes("DEPEND")) titularesFora.set(normHeader(ativo.nome), l);
       } else if (atual) {
         semEfeito(l, "Exclusão de quem não está ativo na base atual");
@@ -1913,7 +1936,7 @@
   });
 
   const TAB_DESC = {
-    revisar: "Casos que precisam de decisão sua e não entram sozinhos nas inclusões ou exclusões: CPF incluído e excluído no mesmo mês, pedidos repetidos ou sem efeito, dependentes de titular excluído.",
+    revisar: "Casos que precisam de decisão sua e não entram sozinhos nas inclusões ou exclusões: CPF incluído e excluído no mesmo mês, exclusão cujo nome não confere com o CPF, pedidos repetidos ou sem efeito, dependentes de titular excluído.",
     incluir: "Pessoas que estão ativas na base futura mas ainda não constam na base atual — precisam ser incluídas. No arquivo baixado, esta aba já sai no layout de movimentação da Metlife (mesmas colunas de INCLUSÕES); campos que nenhuma das bases traz ficam em branco para preenchimento manual.",
     excluir: "Pessoas que ainda estão ativas na base atual mas não aparecem (ativas) na base futura — precisam ser excluídas. Inclui também quem veio da planilha de exclusão por inadimplência, quando anexada (coluna Origem). No arquivo baixado, esta aba já sai no layout de movimentação da Metlife (mesmas colunas de EXCLUSÕES); campos que nenhuma das bases traz ficam em branco para preenchimento manual.",
     invalido: "Registros com CPF que não passou na validação (ausente, com dígito verificador incorreto ou com todos os dígitos iguais). Continuam entrando no cruzamento acima quando têm 11 dígitos — aparecem aqui só para revisão.",
