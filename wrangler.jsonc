@@ -8,10 +8,11 @@
     "binding": "ASSETS",
     "run_worker_first": ["/api/*"]
   },
+  // Configurados no painel da Cloudflare (Settings > Variables and Secrets) e
+  // mantidos a cada publicação: ACCESS_TEAM_DOMAIN, ACCESS_AUD, ADMIN_EMAILS
+  // e o secret GITHUB_TOKEN.
+  "keep_vars": true,
   "vars": {
-    "ACCESS_TEAM_DOMAIN": "https://PREENCHER.cloudflareaccess.com",
-    "ACCESS_AUD": "PREENCHER",
-    "ADMIN_EMAILS": "",  // preenchido no painel da Cloudflare (Variables), não no código
     "DATA_REPO": "spylogic/move-group-data",
     "DATA_BRANCH": "main"
   }
