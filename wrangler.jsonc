@@ -8,13 +8,14 @@
     "binding": "ASSETS",
     "run_worker_first": ["/api/*"]
   },
-  // Configurados no painel da Cloudflare (Settings > Variables and Secrets) e
-  // mantidos a cada publicação: ACCESS_TEAM_DOMAIN, ACCESS_AUD, ADMIN_EMAILS
-  // e o secret GITHUB_TOKEN.
+  // ADMIN_EMAILS e o secret GITHUB_TOKEN ficam só no painel da Cloudflare
+  // (Settings > Variables and Secrets) e são mantidos a cada publicação.
   "keep_vars": true,
   "vars": {
+    // Aplicação "move-group - Cloudflare Workers" no Cloudflare Access (não são segredos)
+    "ACCESS_TEAM_DOMAIN": "https://empty-breeze-03b9.cloudflareaccess.com",
+    "ACCESS_AUD": "3f29bd3a0a6af354f9a4c2a08eb3492b329c8bae8304ba03181a5453ce20ed35",
     "DATA_REPO": "spylogic/move-group-data",
     "DATA_BRANCH": "main"
   }
-  // Secret (não fica no código): npx wrangler secret put GITHUB_TOKEN
 }
