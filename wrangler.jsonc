@@ -11,7 +11,7 @@
   "vars": {
     "ACCESS_TEAM_DOMAIN": "https://PREENCHER.cloudflareaccess.com",
     "ACCESS_AUD": "PREENCHER",
-    "ADMIN_EMAILS": "",
+    "ADMIN_EMAILS": "",  // preenchido no painel da Cloudflare (Variables), não no código
     "DATA_REPO": "spylogic/move-group-data",
     "DATA_BRANCH": "main"
   }
